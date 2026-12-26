@@ -17,7 +17,7 @@ const ICONS = {
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = ICONS[el.dataset.icon] || '');
 
 const TITLES = {
-  overview: ['Control plane', 'A clear view of your models, workloads, and the systems behind them.'],
+  overview: ['Control plane', 'Monitor model execution, capacity and human-controlled workflows.'],
   deployments: ['Deployments', 'Manage model endpoints, capacity limits, and pinned runtime configurations.'],
   models: ['Models & runtimes', 'Inspect model versions and the adapter configuration serving them.'],
   requests: ['Active requests', 'Follow queued and running inference, streamed output, and request outcomes.'],
@@ -27,6 +27,9 @@ const TITLES = {
 };
 const state = { page: 'overview', overview: null, deployments: [], models: [], requests: [], workflows: [], approvals: [], health: null, events: [], source: null };
 const modalRoot = document.getElementById('modal-root');
+let operatorToken = '', accessEpoch = 0, refreshSerial = 0;
+let connectionError = '';
+const operatorForm = document.getElementById('operator-form');
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -52,10 +55,10 @@ function statusPill(status) {
   return `<span class="status-pill ${esc(status)}">${esc(label)}</span>`;
 }
 async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + document.getElementById('operator-token').value, ...options.headers } });
+  const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + operatorToken, ...options.headers } });
   let data = {};
   try { data = await response.json(); } catch (_) { data = {}; }
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(data.error || `Request failed (${response.status})`), {status: response.status});
   return data;
 }
 function toast(message, isError = false) {
@@ -67,34 +70,56 @@ function toast(message, isError = false) {
 }
 
 async function refresh() {
+  const epoch = accessEpoch, serial = ++refreshSerial;
   try {
     const [overview, deployments, models, requests, workflows, approvals, health, events] = await Promise.all([
       api('/api/overview'), api('/api/deployments'), api('/api/models'), api('/api/requests'),
       api('/api/workflows'), api('/api/approvals'), api('/api/health'), api('/api/events')
     ]);
+    if (epoch !== accessEpoch || serial !== refreshSerial) return;
+    connectionError = '';
     Object.assign(state, { overview, deployments: deployments.deployments || [], models: models.models || [],
       requests: requests.requests || [], workflows: workflows.runs || [], approvals: approvals.approvals || [], health, events: events.events || [] });
+    document.getElementById('deploy-count').textContent = state.deployments.length;
+    document.getElementById('sidebar-status').textContent = health.status === 'operational' ? 'Operational' : 'Configured';
+    document.getElementById('connection-status').textContent = overview.backend === 'demo' ? 'Demo runtime' : 'API configured';
+    document.getElementById('environment-banner').innerHTML = overview.backend === 'demo'
+      ? '<strong>Deterministic demo</strong><span>Live service data · no real model inference or token usage.</span>'
+      : '<strong>Reference deployment</strong><span>Live control plane data · remote inference health is not independently verified.</span>';
+    document.getElementById('footer-status').textContent = 'Live data · refreshed every 3 seconds';
+    document.body.dataset.connection = 'connected';
     document.getElementById('queue-count').textContent = overview.queued || 0;
     document.getElementById('approval-count').textContent = state.approvals.length;
     document.getElementById('sidebar-runtime').textContent = overview.backend === 'demo' ? 'DEMO RUNTIME' : 'API CONFIGURED';
     document.querySelector('.callout-orb').style.background = overview.backend === 'demo' ? '#d4a248' : '#3ec5a1';
     const focused = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-    if (!focused && modalRoot.childElementCount === 0) renderPage();
+    if ((!focused || operatorForm.contains(document.activeElement)) && modalRoot.childElementCount === 0) renderPage();
   } catch (error) {
-    if (!state.health) {
-      document.getElementById('page-content').innerHTML = `<div class="error-panel">The control plane API could not be reached. Start the service with <code>python3 server.py</code> and refresh this page.<br><br>${esc(error.message)}</div>`;
+    if (epoch !== accessEpoch || serial !== refreshSerial) return;
+    connectionError = error.status === 401 ? 'Operator access required. Enter a valid bearer token to connect.' : error.message;
+    if (error.status === 401 || error.status === 403) {
+      Object.assign(state, {overview:null, deployments:[], models:[], requests:[], workflows:[], approvals:[], health:null, events:[]});
+      closeModal();
+      operatorForm.hidden = false;
+      ['deploy-count','queue-count','approval-count'].forEach(id => document.getElementById(id).textContent = '—');
     }
+    document.body.dataset.connection = 'disconnected';
+    document.getElementById('sidebar-status').textContent = 'Not connected';
+    document.getElementById('sidebar-runtime').textContent = 'API unavailable';
+    document.getElementById('connection-status').textContent = 'Not connected';
+    document.getElementById('environment-banner').innerHTML = '<strong>Not connected</strong><span>API data is unavailable. Reconnect to view current state.</span>';
+    document.getElementById('footer-status').textContent = 'Not refreshed';
+    renderPage();
   }
 }
 
 function setPage(page) {
   if (!TITLES[page]) return;
   state.page = page;
-  document.querySelectorAll('.nav-link').forEach(button => button.classList.toggle('active', button.dataset.page === page));
+  document.querySelectorAll('.nav-link').forEach(button => { const selected = button.dataset.page === page; button.classList.toggle('active', selected); if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
   document.getElementById('crumb-current').textContent = page === 'overview' ? 'Overview' : TITLES[page][0];
   document.getElementById('page-title').textContent = TITLES[page][0];
   document.getElementById('page-description').textContent = TITLES[page][1];
-  document.getElementById('page-eyebrow').textContent = page === 'overview' ? 'OPERATIONS / LIVE' : `PLATFORM / ${page.replaceAll('-', ' ').toUpperCase()}`;
   renderPage();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -110,6 +135,13 @@ function pageActions() {
   else slot.innerHTML = '';
 }
 function renderPage() {
+  if (!state.health || connectionError) {
+    document.getElementById('heading-actions').innerHTML = '';
+    document.getElementById('page-content').innerHTML = connectionError
+      ? `<div class="error-panel" role="alert">${esc(connectionError)}</div>`
+      : '<div class="loading-line" role="status" aria-label="Loading control plane"></div>';
+    return;
+  }
   pageActions();
   const target = document.getElementById('page-content');
   const renderers = { overview: renderOverview, deployments: renderDeployments, models: renderModels, requests: renderRequests,
@@ -117,7 +149,7 @@ function renderPage() {
   target.innerHTML = renderers[state.page]();
 }
 function statCard(label, value, unit, note, icon, tint = '', tag = 'measured') {
-  return `<article class="card stat-card"><div class="stat-head"><span>${esc(label)}</span><span class="stat-symbol ${tint}">${ICONS[icon]}</span></div><div class="stat-value">${esc(value)}<span class="stat-unit">${esc(unit || '')}</span></div><div class="stat-foot"><span>${esc(note)}</span><span class="measure-tag">${esc(tag)}</span></div></article>`;
+  return `<article class="card stat-card"><div class="stat-head"><span>${esc(label)}</span><span class="stat-symbol ${tint}">${ICONS[icon]}</span></div><div class="stat-value">${esc(value)}<span class="stat-unit">${esc(unit || '')}</span></div><div class="stat-foot"><span>${esc(note)}</span></div></article>`;
 }
 function requestRows(rows, limit = 5) {
   const data = rows.slice(0, limit);
@@ -127,35 +159,45 @@ function requestRows(rows, limit = 5) {
 function requestsTable(rows, limit = 5) {
   return `<div class="table-scroll" tabindex="0" role="region" aria-label="Results table"><table><thead><tr><th>REQUEST ID</th><th>MODEL</th><th>STATUS</th><th>TOKENS</th><th>QUEUE</th><th>AGE</th></tr></thead><tbody>${requestRows(rows, limit)}</tbody></table></div>`;
 }
+function capacityMeter(label, used, limit, unit) {
+  const pct = Math.max(0, Math.min(100, limit > 0 ? 100 * used / limit : 0));
+  return `<div class="capacity-row"><div class="meter-label"><span>${esc(label)}</span><b>${fmtNum(used)} / ${fmtNum(limit)} ${esc(unit)}</b></div><div class="meter" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${Math.max(1, Number(limit))}" aria-valuenow="${Number(used)}"><span style="width:${pct}%"></span></div></div>`;
+}
+function overviewRequests(rows) {
+  if (!rows.length) return '<div class="empty-row">No requests yet. Submit an inference request to see activity.</div>';
+  return `<div class="table-scroll" tabindex="0" role="region" aria-label="Recent inference requests"><table><thead><tr><th>Request / tenant</th><th>Status</th><th>Queue time</th></tr></thead><tbody>${rows.slice(0,5).map(r =>
+    `<tr><td><button class="request-link" data-click="request" data-id="${esc(r.id)}">${esc(r.id.slice(0,8))}…</button><small class="request-tenant">${esc(r.tenant || '—')}</small></td><td>${statusPill(r.status)}</td><td class="mono">${r.status === 'queued' || r.queueMs == null ? '—' : fmtNum(r.queueMs,1)+' ms'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function governedWorkflow() {
+  const pending = state.approvals[0];
+  const run = pending ? state.workflows.find(w => w.id === pending.runId) : state.workflows[0];
+  return `<article class="card governed-card"><div class="card-heading"><div><h2 class="card-title">Governed workflow</h2><p class="card-subtitle">${fmtNum(state.approvals.length)} runs awaiting decision</p></div>${pending ? statusPill('awaiting_approval') : ''}</div>
+    <div class="governed-body">${run ? `<h3>${esc(run.name)}</h3><p class="mono">${esc(run.id.slice(0,8))} · v${esc(run.version)}</p>` : '<h3>Draft, validate, and publish</h3><p class="card-subtitle">No workflow runs yet.</p>'}
+    <div class="governed-flow"><span class="flow-chip ${pending ? 'done' : ''}">Draft</span><span aria-hidden="true">→</span><span class="flow-chip ${pending ? 'done' : ''}">Validate</span><span aria-hidden="true">→</span><span class="flow-chip ${pending ? 'waiting' : ''}">Review</span><span aria-hidden="true">→</span><span class="flow-chip">Save</span></div>
+    ${pending ? '<div class="gate-notice">The protected tool step is held until an operator approves the workflow.</div>' : '<p class="workflow-note">Human approval is required before the protected preview tool can run.</p>'}
+    ${run ? `<p class="card-subtitle">${fmtNum(run.steps)} committed steps · ${esc(run.status.replaceAll('_',' '))}</p>` : ''}
+    ${pending ? button('Review approvals', 'go-approvals', 'primary small') : button(run ? 'View workflow runs' : 'Start workflow',run ? 'go-workflows' : 'new-workflow','small')}</div></article>`;
+}
 function renderOverview() {
-  const o = state.overview || {}, h = state.health || {}, counts = o.requests || {};
-  const queuePct = Math.min(100, Number(h.queue?.pressurePercent || 0));
-  const rateAvailable = Boolean(o.tokenUsageAvailable);
-  const rate = Number(o.tokensPerSecond5m || 0);
-  const model = state.models[0] || {};
+  const o = state.overview, h = state.health, counts = o.requests || {};
+  const model = state.models[0] || {}, rateAvailable = Boolean(o.tokenUsageAvailable);
   return `<section class="grid stats-grid">
-    ${statCard('Generation rate', rateAvailable ? fmtNum(rate, 2) : '—', rateAvailable ? 'tok/s' : '', rateAvailable ? 'Rolling 5 minute window' : 'Backend usage unavailable', 'rate', '', rateAvailable ? 'measured' : 'unavailable')}
-    ${statCard('Active requests', fmtNum(o.active), ` / ${fmtNum(o.activeLimit)}`, 'Currently dispatched', 'activity', 'mint')}
-    ${statCard('Awaiting approval', fmtNum(h.workflowApprovalsPending), 'runs', 'Human review required', 'approval', 'amber')}
-    ${statCard('Failed requests', fmtNum(h.failedRequestsLastHour), 'last hour', 'Resubmit after reviewing error', 'error', 'red')}
+    ${statCard('Active requests', fmtNum(o.active), `/ ${fmtNum(o.activeLimit)}`, o.active === 0 ? 'All execution slots available' : 'Currently dispatched', 'activity')}
+    ${statCard('Completed requests', fmtNum(counts.completed), '', 'Recorded by this service', 'approvals', 'mint')}
+    ${statCard('Awaiting approval', fmtNum(h.workflowApprovalsPending), '', 'Human review required', 'approval', 'amber')}
+    ${statCard('Failed requests', fmtNum(h.failedRequestsLastHour), '', 'Last hour', 'error', 'red')}
   </section>
   <section class="grid overview-grid">
-    <article class="card"><div class="card-heading"><div><h2 class="card-title">Serving performance</h2><p class="card-subtitle">Observed from completed requests · rolling window</p></div><span class="range-label">◷ &nbsp; LAST 5 MIN</span></div>
-      <div class="chart-area"><div class="chart-empty"><div class="empty-note">${ICONS.info}<span>Time series history is not collected by this reference service.</span></div></div>
-        <div class="metric-aside"><small>Generation rate · rolling 5 min</small><strong>${rateAvailable ? fmtNum(rate, 2) : '—'} <span class="stat-unit">${rateAvailable ? 'tok/s' : ''}</span></strong><div class="meter-label"><span>Queue occupancy</span><b>${fmtNum(queuePct, 1)}%</b></div><div class="meter"><span style="width:${queuePct}%"></span></div></div></div>
-      <div class="chart-foot"><span>${rateAvailable ? 'Rate uses backend reported output tokens / generation time.' : 'Backend did not report completion token usage for this window.'}</span><span>${fmtNum(counts.completed || 0)} completed</span></div>
-    </article>
-    <article class="card runtime-card"><div class="card-heading"><div><h2 class="card-title">Primary deployment</h2><p class="card-subtitle">Pinned model and runtime configuration</p></div>${statusPill(state.deployments[0]?.status || 'configured')}</div>
-      <div class="runtime-status"><span class="callout-orb"></span>${o.backend === 'demo' ? 'Deterministic demo runtime' : 'Inference API configured'}<small>${esc(String(o.backend || '').toUpperCase())}</small></div>
-      <div class="runtime-model"><span class="model-mark">AI</span><div><strong>${esc(model.id || o.model || 'No model configured')}</strong><small>${esc(model.backend || o.backend || '—')} · pinned revision</small></div><span class="version-pill">${esc(model.revision || o.modelRevision || '—')}</span></div>
-      <div class="runtime-details"><div><span class="detail-label">ACTIVE SLOTS</span><span class="detail-value">up to ${fmtNum(o.activeLimit)} concurrent</span></div><div><span class="detail-label">QUEUE CAPACITY</span><span class="detail-value">${fmtNum(o.queueLimit)} requests</span></div></div>
-      <button class="card-bottom-link" data-action="go-models"><span>Inspect runtime configuration</span><span>→</span></button>
-    </article>
+    <article class="card capacity-card"><div class="card-heading"><div><h2 class="card-title">Capacity &amp; performance</h2><p class="card-subtitle">Admission and execution limits</p></div>${statusPill(o.queued >= o.queueLimit ? 'queued' : 'ready')}</div>
+      <div class="capacity-body">${capacityMeter('Queue occupancy',o.queued,o.queueLimit,'requests')}${capacityMeter('Execution slots',o.active,o.activeLimit,'active')}
+        <div class="telemetry"><strong>${rateAvailable ? fmtNum(o.tokensPerSecond5m,2) : '—'}</strong><div><b>${rateAvailable ? 'Output tokens per second' : 'Generation rate unavailable'}</b><span>${rateAvailable ? 'Backend-reported usage · rolling 5 minutes' : 'Backend did not report measured token usage.'}</span></div></div></div></article>
+    <article class="card runtime-card"><div class="card-heading"><div><h2 class="card-title">Primary deployment</h2><p class="card-subtitle">Runtime and pinned model</p></div>${statusPill(state.deployments[0]?.status || 'unknown')}</div>
+      <div class="runtime-model"><span class="model-mark">AI</span><div><strong>${esc(model.id || o.model || 'No model configured')}</strong><small>${esc(model.revision || o.modelRevision || '—')} · ${esc(model.backend || o.backend || '—')}</small></div></div>
+      <div class="runtime-details overview-details"><div><span>Backend</span><strong>${o.backend === 'demo' ? 'Deterministic demo' : esc(o.backend)}</strong></div><div><span>Persistence</span><strong>${esc(h.storage?.engine || 'Unavailable')}</strong></div><div><span>GPU / KV telemetry</span><strong>${esc(h.gpu?.status === 'unavailable' && h.kvCache?.telemetry === 'unavailable' ? 'Unavailable' : h.kvCache?.telemetry || 'Unavailable')}</strong></div></div>
+      <button class="card-bottom-link" data-action="go-models">Inspect runtime <span>→</span></button></article>
   </section>
-  <section class="grid lower-grid">
-    <article class="card table-card"><div class="table-toolbar"><div><h2>Recent requests</h2><span class="table-meta">${fmtNum(state.requests.length)} total</span></div><button class="link-button" data-action="go-requests">View all &nbsp;→</button></div>${requestsTable(state.requests, 5)}</article>
-    <article class="card"><div class="table-toolbar"><h2>Control events</h2><span class="table-meta">latest 18</span></div>${renderEventList(state.events)}</article>
-  </section>`;
+  <section class="grid lower-grid"><article class="card table-card"><div class="table-toolbar"><div><h2>Recent inference requests</h2><span class="table-meta">${fmtNum(state.requests.length)} recent</span></div><button class="link-button" data-action="go-requests">Request history</button></div>${overviewRequests(state.requests)}</article>${governedWorkflow()}</section>
+  <section class="card overview-events"><div class="table-toolbar"><h2>Control events</h2><span class="table-meta">Latest events</span></div>${renderEventList(state.events)}</section>`;
 }
 function renderEventList(events) {
   if (!events.length) return `<div class="event-list"><div class="event-item"><div class="event-track"><span class="event-dot"></span></div><div class="event-copy"><div class="event-name">No control events yet</div><div class="event-source">Inference and workflow transitions will appear here.</div></div></div></div>`;
@@ -167,7 +209,7 @@ function renderEventList(events) {
 function renderDeployments() {
   const rows = state.deployments;
   return `<div class="page-grid"><section class="card table-card"><div class="table-toolbar"><div><h2>Model endpoints</h2><span class="table-meta">${rows.length} deployment</span></div><button class="link-button" data-action="go-models">Runtime settings →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="Results table"><table><thead><tr><th>DEPLOYMENT</th><th>MODEL REVISION</th><th>BACKEND</th><th>STATUS</th><th>CAPACITY</th><th>ENDPOINT</th></tr></thead><tbody>${rows.length ? rows.map(d => `<tr><td><span class="deployment-cell"><span class="deployment-logo">AI</span><span><strong>${esc(d.name)}</strong><small>${esc(d.id)}</small></span></span></td><td><span class="detail-value">${esc(d.model)}@${esc(d.revision)}</span></td><td><span class="detail-value">${esc(d.backend)}</span></td><td>${statusPill(d.status)}</td><td><span class="detail-value">${fmtNum(d.activeLimit)} slots · ${fmtNum(d.queueLimit)} queue</span></td><td><code class="id-cell">${esc(d.endpoint)}</code></td></tr>`).join('') : `<tr><td colspan="6" class="empty-row">No deployments configured.</td></tr>`}</tbody></table></div></section>
-    <aside class="card side-card"><h3>Deployment controls</h3><p>The first cut exposes one pinned model deployment and a bounded request queue. Advanced device and quantization values remain owned by the runtime serving API.</p><div style="margin-top:14px"><div class="side-kv"><span>Concurrency limit</span><strong>${fmtNum(state.overview?.activeLimit)}</strong></div><div class="side-kv"><span>Request queue cap</span><strong>${fmtNum(state.overview?.queueLimit)}</strong></div><div class="side-kv"><span>Tenant quota</span><strong>${fmtNum(state.overview?.activeLimit ? Math.min(4, state.overview.activeLimit) : 4)} active</strong></div><div class="side-kv"><span>Configuration</span><strong>version pinned</strong></div></div></aside></div>`;
+    <aside class="card side-card"><h3>Deployment controls</h3><p>The first cut exposes one pinned model deployment and a bounded request queue. Advanced device and quantization values remain owned by the runtime serving API.</p><div style="margin-top:14px"><div class="side-kv"><span>Concurrency limit</span><strong>${fmtNum(state.overview?.activeLimit)}</strong></div><div class="side-kv"><span>Request queue cap</span><strong>${fmtNum(state.overview?.queueLimit)}</strong></div><div class="side-kv"><span>Tenant quota</span><strong>Configured server-side</strong></div><div class="side-kv"><span>Configuration</span><strong>version pinned</strong></div></div></aside></div>`;
 }
 function renderModels() {
   const model = state.models[0] || {}, h = state.health || {};
@@ -268,10 +310,11 @@ async function watchRequest(id) {
   };
 }
 async function showWorkflow(id) {
+  const epoch = accessEpoch;
   showModal(`Workflow run · ${id.slice(0, 8)}`, '<div class="loading-line"></div>', '<span class="foot-note">Loading run history…</span><button class="btn small" data-action="close-modal">Close</button>', true);
   try {
     const run = await api(`/api/workflows/${encodeURIComponent(id)}`);
-    if (!modalRoot.childElementCount) return;
+    if (epoch !== accessEpoch || !modalRoot.childElementCount) return;
     const steps = run.graph.nodes.map((node, index) => {
       const detail = (run.stepDetails || []).find(step => step.id === node.id);
       const stepStatus = detail?.status || (run.currentNode === node.id ? run.status : 'pending');
@@ -283,7 +326,7 @@ async function showWorkflow(id) {
     document.querySelector('.modal-head h2').textContent = `${run.name} · ${id.slice(0, 8)}`;
     document.querySelector('.modal-body').innerHTML = `<div class="config-pairs"><div class="config-pair"><small>Run status</small><strong>${esc(run.status)}</strong></div><div class="config-pair"><small>Workflow version</small><strong>${esc(run.version)}</strong></div><div class="config-pair"><small>Current node</small><strong>${esc(run.currentNode || 'terminal')}</strong></div><div class="config-pair"><small>Updated</small><strong>${esc(fmtTime(run.updatedAt))}</strong></div></div>${run.error ? `<div class="info-banner" style="margin-top:13px;border-color:#f0d7d9;color:#a05158;background:#fff7f7">${ICONS.error}<span>${esc(run.error)}${run.canResume ? ' · Resume is available from the last committed step.' : ''}</span></div>` : ''}<div class="workflow-steps">${steps}</div><div class="stream-section"><h3>Structured events</h3><div class="control-events">${evs}</div></div><details class="json-details"><summary>Versioned input and runtime snapshot</summary><pre>${esc(JSON.stringify({ input: run.input, configuration: run.configuration }, null, 2))}</pre></details>`;
     document.querySelector('.modal-foot').innerHTML = footer;
-  } catch (error) { document.querySelector('.modal-body').innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
+  } catch (error) { if (epoch === accessEpoch && modalRoot.childElementCount) document.querySelector('.modal-body').innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
 }
 
 document.body.addEventListener('click', async event => {
@@ -299,6 +342,10 @@ document.body.addEventListener('click', async event => {
   const action = control.dataset.action;
   if (action === 'backdrop-close' && event.target === control) return closeModal();
   if (action === 'close-modal') return closeModal();
+  if (action === 'operator-access') { operatorForm.hidden = !operatorForm.hidden; if (!operatorForm.hidden) document.getElementById('operator-token').focus(); return; }
+  if (connectionError || !state.health) return;
+  if (action === 'go-approvals') return setPage('approvals');
+  if (action === 'go-workflows') return setPage('workflows');
   if (action === 'new-inference') return newInferenceModal();
   if (action === 'new-workflow') return newWorkflowModal();
   if (action === 'go-models') return setPage('models');
@@ -359,7 +406,8 @@ document.addEventListener('keydown', event => {
   }
 });
 
-refresh().then(() => renderPage());
+renderPage();
+refresh();
 window.setInterval(refresh, 3000);
 
 // Fetch-based event stream keeps the bearer token out of URLs and persistent storage.
@@ -370,7 +418,7 @@ function authenticatedEvents(url) {
   source.close = () => { source.readyState = 2; controller.abort(); };
   (async () => {
     try {
-      const response = await fetch(url, {signal: controller.signal, headers: {Authorization: 'Bearer ' + document.getElementById('operator-token').value}});
+      const response = await fetch(url, {signal: controller.signal, headers: {Authorization: 'Bearer ' + operatorToken}});
       if (!response.ok) throw new Error('Stream access denied');
       source.readyState = 1;
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
@@ -391,4 +439,21 @@ function authenticatedEvents(url) {
   })();
   return source;
 }
-document.getElementById('operator-connect').addEventListener('click', refresh);
+operatorForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  operatorToken = document.getElementById('operator-token').value;
+  document.getElementById('operator-token').value = '';
+  accessEpoch++;
+  closeModal();
+  Object.assign(state, {overview:null, deployments:[], models:[], requests:[], workflows:[], approvals:[], health:null, events:[]});
+  connectionError = '';
+  ['deploy-count','queue-count','approval-count'].forEach(id => document.getElementById(id).textContent = '—');
+  document.body.dataset.connection = 'disconnected';
+  document.getElementById('connection-status').textContent = 'Connecting…';
+  document.getElementById('sidebar-status').textContent = 'Connecting';
+  document.getElementById('environment-banner').textContent = 'Connecting to control plane…';
+  document.getElementById('footer-status').textContent = 'Waiting for API';
+  renderPage();
+  await refresh();
+  if (state.health && !connectionError) operatorForm.hidden = true;
+});

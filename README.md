@@ -2,6 +2,33 @@
 
 A small, runnable reference implementation for model serving operations and durable agent workflows. It includes an operator console, a Python service, a streaming runtime adapter, bounded priority scheduling, request event streams, and checkpointed workflows with an approval gate.
 
+## Demo and design
+
+- [Hosted Northstar (Render)](https://ai-model-serving-and-workflow-platform.onrender.com) — configured deployment of the reference service; Render reports the latest deployment failed as of December 26, 2026. This is the configured URL, not a verified live release. Operator access is required when configured.
+- [Northstar control plane design (Figma)](https://www.figma.com/design/71fjezgjcMQM8LFsD9nEKT?node-id=1-2) — editable design concept, not live telemetry.
+
+On the redesign branch, run the server as described below and open the console. Use **Operator access** to enter the configured bearer token (if applicable); it remains in tab memory only. The console hides unverified counts until it receives authenticated data.
+
+The redesigned console reads the existing HTTP API; it does not hard-code the Figma snapshot or expose provider credentials. In demo mode, the runtime remains deterministic, not model inference. A hosted instance must use an operator token and a properly configured bind address; the free tier does not guarantee durable SQLite storage across restarts/redeploys.
+
+### Verify the console locally
+
+```sh
+python3 -m unittest discover -s tests -v
+node --check static/app.js
+node --test scripts/test_console.cjs
+```
+
+Optional end-to-end browser smoke test (requires Python Playwright and a working Chromium binary):
+
+```sh
+CHROMIUM_PATH=/path/to/chromium python3 scripts/verify_console.py --screenshot /tmp/northstar.png
+```
+
+The browser script uses an isolated loopback service and temporary SQLite database. It requires no hosted credentials. The dependency-free Node tests cover render state and authentication denial; they do not replace browser layout or interaction testing.
+
+Review result (Dec 26, 2026): upstream Python tests and dependency-free Node tests passed; the optional browser check could not start because the Chromium executable was absent in the review environment. No production deployment or public-access changes were made.
+
 ## Developer profiles
 
 - [GitHub](https://github.com/Shawdaimarie)
