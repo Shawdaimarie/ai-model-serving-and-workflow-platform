@@ -5,35 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f7fb">
   <title>Northstar — AI Serving Platform</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link href="/static/styles.css" rel="stylesheet">
 </head>
 <body>
-<div style="padding:10px"><label for="operator-token">Operator access token (when configured)</label> <input id="operator-token" type="password" autocomplete="off"><button id="operator-connect">Connect</button></div>
+
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand" href="#overview">
         <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3.5 19 13l9.5 3-9.5 3-3 9.5L13 19l-9.5-3 9.5-3L16 3.5Z"/><circle cx="16" cy="16" r="2.1"/></svg></span>
-        <span class="brand-copy"><strong id="brand-name">northstar</strong><small id="brand-description">MODEL OPERATIONS</small></span>
+        <span class="brand-copy"><strong id="brand-name">northstar</strong><small id="brand-description">AI control plane</small></span>
       </a>
-      <div class="workspace-select"><span class="workspace-avatar">A</span><span><strong>Acme AI</strong><small>Local reference workspace</small></span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></div>
+      <div class="workspace-select"><span class="workspace-avatar" aria-hidden="true">N</span><span><strong>Development workspace</strong><small>Reference environment</small></span></div>
       <nav class="primary-nav" aria-label="Primary navigation">
         <span class="nav-caption">PLATFORM</span>
-        <button class="nav-link active" data-page="overview"><span class="nav-icon" data-icon="overview"></span>Overview</button>
-        <button class="nav-link" data-page="deployments"><span class="nav-icon" data-icon="deployments"></span>Deployments<span class="nav-count" id="deploy-count">1</span></button>
+        <button class="nav-link active" data-page="overview" aria-current="page"><span class="nav-icon" data-icon="overview"></span>Overview</button>
+        <button class="nav-link" data-page="deployments"><span class="nav-icon" data-icon="deployments"></span>Deployments<span class="nav-count" id="deploy-count">—</span></button>
         <button class="nav-link" data-page="models"><span class="nav-icon" data-icon="models"></span>Models</button>
         <span class="nav-caption nav-caption-gap">WORKLOADS</span>
-        <button class="nav-link" data-page="requests"><span class="nav-icon" data-icon="requests"></span>Requests<span class="nav-count" id="queue-count">0</span></button>
+        <button class="nav-link" data-page="requests"><span class="nav-icon" data-icon="requests"></span>Requests<span class="nav-count" id="queue-count">—</span></button>
         <button class="nav-link" data-page="workflows"><span class="nav-icon" data-icon="workflows"></span>Workflow runs</button>
         <span class="nav-caption nav-caption-gap">GOVERNANCE</span>
-        <button class="nav-link" data-page="approvals"><span class="nav-icon" data-icon="approvals"></span>Approvals<span class="nav-count attention" id="approval-count">0</span></button>
+        <button class="nav-link" data-page="approvals"><span class="nav-icon" data-icon="approvals"></span>Approvals<span class="nav-count attention" id="approval-count">—</span></button>
         <button class="nav-link" data-page="health"><span class="nav-icon" data-icon="health"></span>System health</button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="sidebar-callout"><span class="callout-orb"></span><div><strong>Control plane ready</strong><small id="sidebar-runtime">Checking runtime…</small></div><span class="tiny-arrow">↗</span></div>
-        <button class="profile-button"><span class="profile-avatar">SD</span><span><strong>Shawdaimarie</strong><small>Platform engineer</small></span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
+        <div class="sidebar-callout"><span class="callout-orb"></span><div><strong id="sidebar-status">Connecting</strong><small id="sidebar-runtime">Checking runtime…</small></div></div>
+
       </div>
     </aside>
 
@@ -41,20 +38,24 @@
       <header class="topbar">
         <div class="breadcrumbs"><span>Workspace</span><i>/</i><strong id="crumb-current">Overview</strong></div>
         <div class="top-actions">
-          <div class="region-chip"><span class="region-dot"></span>single process <span class="mono">loopback</span></div>
-          <button class="icon-button" aria-label="⌘ K — Keyboard shortcuts"><span>⌘</span><span>K</span></button>
-          <span class="top-divider"></span>
-          <button class="help-button"><span class="help-mark">?</span>Help</button>
+          <div class="region-chip"><span class="region-dot"></span><span id="connection-status" role="status">Connecting…</span></div>
+          <button class="btn small" data-action="operator-access">Operator access</button>
         </div>
       </header>
       <div class="content-wrap">
+        <div class="environment-banner" id="environment-banner" role="status"><strong>Connecting</strong><span>Waiting for the control plane API.</span></div>
+        <form id="operator-form" class="operator-form" hidden>
+          <label for="operator-token">Operator bearer token <small>(only when configured)</small></label>
+          <div class="operator-controls"><input id="operator-token" class="form-control" type="password" autocomplete="off" spellcheck="false"><button class="btn primary" id="operator-connect" type="submit">Connect</button></div>
+          <small>Kept in this tab's memory only. Never placed in URLs or persistent storage.</small>
+        </form>
         <div class="page-heading">
-          <div><div class="eyebrow" id="page-eyebrow">OPERATIONS / LIVE</div><h1 id="page-title">Control plane</h1><p id="page-description">A clear view of your models, workloads, and the systems behind them.</p></div>
+          <div><h1 id="page-title">Control plane</h1><p id="page-description">Monitor model execution, capacity and human-controlled workflows.</p></div>
           <div class="heading-actions" id="heading-actions"></div>
         </div>
         <div id="page-content" aria-live="polite"></div>
       </div>
-      <footer class="app-footer"><span>Northstar <b>·</b> Serving platform</span><span><span class="footer-live"></span>Live data <b>·</b> refreshed every 3 seconds</span></footer>
+      <footer class="app-footer"><span>Northstar <b>·</b> Serving platform</span><span><span class="footer-live"></span><span id="footer-status">Waiting for API</span></span></footer>
     </main>
   </div>
   <div id="modal-root"></div>
